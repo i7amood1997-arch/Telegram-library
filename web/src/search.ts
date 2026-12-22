@@ -1,57 +1,64 @@
-// Promise wrapper around the MiniSearch worker.
+// Promise wrapper around the search worker.
+import type { Doc, SearchReply, SearchRequest } from './search.worker';
 import type { Item } from './types';
 
 /** Only the start of a post's text is searchable; titles, tags and file names carry the rest. */
-const CAPTION_SEARCH_CHARS = 140;
+const CAPTION_SEARCH_CHARS = 120;
+/** Models handed to the worker per step, so typing and animations never wait for it. */
+const SLICE = 6000;
 
-/**
- * Full-text search in a worker. The index is large for 100k+ models, so it is built only
- * when search is first needed (opening Search warms it up), not on every page load.
- */
+export interface SearchResult {
+  items: Item[];
+  /** The spelling that was searched instead, when the typed one matched nothing. */
+  corrected: string | null;
+}
+
+/** The worker starts when search is first needed (opening Search warms it up). */
 export class SearchIndex {
   private worker: Worker | null = null;
   private ready: Promise<void> | null = null;
   private seq = 0;
-  private pending = new Map<number, (ids: string[]) => void>();
+  private pending = new Map<number, (r: SearchReply) => void>();
 
   constructor(private readonly items: Item[]) {}
 
-  /** Start building the index in the background (safe to call repeatedly). */
   warm(): Promise<void> {
-    if (this.ready) return this.ready;
-    const worker = new Worker(new URL('./search.worker.ts', import.meta.url), { type: 'module' });
-    this.worker = worker;
-    let markReady: () => void = () => {};
-    this.ready = new Promise((resolve) => { markReady = resolve; });
-    worker.onmessage = (ev) => {
-      const msg = ev.data as { type: string; id?: number; ids?: string[] };
-      if (msg.type === 'ready') markReady();
-      if (msg.type === 'results' && msg.id !== undefined) {
-        this.pending.get(msg.id)?.(msg.ids ?? []);
-        this.pending.delete(msg.id);
-      }
-    };
-    // Send only what search needs, as one compact string per field (not the whole items).
-    const docs = this.items.map((it) => [
-      it.id,
-      it.t,
-      it.tg.join(' '),
-      `${it.c} ${it.g}`,
-      `${it.s} ${it.r}`,
-      it.f.map((f) => f[0]).join(' '),
-      it.cap.slice(0, CAPTION_SEARCH_CHARS),
-      it.m.length || it.co.length ? `${it.m.join(' ')} ${it.co.join(' ')}` : '',
-    ]);
-    worker.postMessage({ type: 'index', docs });
+    this.ready ??= this.start();
     return this.ready;
   }
 
-  async search(q: string): Promise<string[]> {
+  private start(): Promise<void> {
+    const worker = new Worker(new URL('./search.worker.ts', import.meta.url), { type: 'module' });
+    this.worker = worker;
+    return new Promise((resolve) => {
+      worker.onmessage = (ev: MessageEvent<SearchReply | { ready: true }>) => {
+        if ('ready' in ev.data) { resolve(); return; }
+        this.pending.get(ev.data.id)?.(ev.data);
+        this.pending.delete(ev.data.id);
+      };
+      let from = 0;
+      const send = () => {
+        const docs = this.items.slice(from, from + SLICE).map((it): Doc => [
+          it.t,
+          `${it.tg.join(' ')} ${it.c} ${it.g} ${it.s} ${it.r}`,
+          `${it.f.map((f) => f[0]).join(' ')} ${it.m.join(' ')} ${it.co.join(' ')} ${it.cap.slice(0, CAPTION_SEARCH_CHARS)}`,
+        ]);
+        from += SLICE;
+        const last = from >= this.items.length;
+        worker.postMessage({ type: 'docs', docs, last } satisfies SearchRequest);
+        if (!last) setTimeout(send);
+      };
+      send();
+    });
+  }
+
+  async search(q: string): Promise<SearchResult> {
     await this.warm();
     const id = ++this.seq;
-    return new Promise((resolve) => {
+    const reply = await new Promise<SearchReply>((resolve) => {
       this.pending.set(id, resolve);
-      this.worker!.postMessage({ type: 'search', id, q });
+      this.worker!.postMessage({ type: 'search', id, q } satisfies SearchRequest);
     });
+    return { items: Array.from(reply.hits, (i) => this.items[i]), corrected: reply.corrected };
   }
 }

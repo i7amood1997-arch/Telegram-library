@@ -4,7 +4,7 @@ import { syncFavButtons } from './cards';
 import { b64decode, b64encode, decryptWithKey, deriveKey, parseEnvelope } from './crypto.js';
 import { type AppCtx, type View } from './ctx';
 import { indexLibrary } from './data';
-import { el, icon, safeLocal, safeSession, storage } from './dom';
+import { el, icon, plural, safeLocal, safeSession, searchShortcut, storage } from './dom';
 import {
   createCollectionPicker, createDetail, createLightbox, createShareDialog, createToaster,
 } from './overlays';
@@ -27,7 +27,6 @@ const SAVED_STORE = DEMO ? 'tl.saved.demo' : 'tl.saved';
 const LAST_VISIT = 'tl.lastVisit';
 const NEW_SINCE = 'tl.newSince';
 const THEME = 'tl.theme';
-const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
 const app = document.getElementById('app')!;
 type Envelope = ReturnType<typeof parseEnvelope>;
@@ -39,6 +38,11 @@ type Envelope = ReturnType<typeof parseEnvelope>;
 function applyTheme(theme: string | null): void {
   if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
   else delete document.documentElement.dataset.theme;
+  // Keep the browser's own bars the same colour as the page.
+  document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((m) => {
+    const dark = theme === 'dark' || (theme !== 'light' && m.media.includes('dark'));
+    m.content = dark ? '#000000' : '#f5f5f7';
+  });
 }
 
 function currentTheme(): 'light' | 'dark' {
@@ -53,11 +57,18 @@ applyTheme(storage.get(safeLocal(), THEME));
 // Boot: fetch encrypted data, unlock with remembered key or password
 // ---------------------------------------------------------------------------------------------
 
-async function fetchEnvelope(): Promise<Envelope> {
+async function fetchEnvelope(onProgress: (share: number) => void): Promise<Envelope> {
   const res = await fetch(`${DATA_BASE}library.enc`, { cache: 'no-cache' });
   if (res.status === 404) throw new Error('empty');
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return parseEnvelope(await res.text());
+  const total = Number(res.headers.get('content-length'));
+  // The size only describes what we read when the server did not compress the file.
+  if (!res.body || !total || res.headers.get('content-encoding')) return parseEnvelope(await res.text());
+  let got = 0;
+  const counted = res.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, out) { got += chunk.length; onProgress(Math.min(1, got / total)); out.enqueue(chunk); },
+  }));
+  return parseEnvelope(await new Response(counted).text());
 }
 
 function rememberedKey(saltB64: string): Uint8Array | null {
@@ -91,10 +102,12 @@ function showMessage(title: string, body: string): void {
 }
 
 async function boot(): Promise<void> {
-  centerScreen(el('div', { class: 'loader', role: 'status' }, el('span', { class: 'spinner' }), 'Loading library…'));
+  const fill = el('i');
+  const bar = el('div', { class: 'load-bar', 'aria-hidden': 'true' }, fill);
+  centerScreen(el('div', { class: 'loader', role: 'status' }, brandMark(26), el('span', {}, 'Loading library…'), bar));
   let env: Envelope;
   try {
-    env = await fetchEnvelope();
+    env = await fetchEnvelope((share) => { bar.classList.add('on'); fill.style.transform = `scaleX(${share})`; });
   } catch (err) {
     if ((err as Error).message === 'empty') {
       showMessage('No library yet', 'The first sync has not published any data. Check the “Sync library” workflow in GitHub Actions, then refresh.');
@@ -134,6 +147,7 @@ function showLock(env: Envelope): void {
     error.textContent = '';
     button.disabled = true;
     button.textContent = 'Unlocking…';
+    form.classList.remove('wrong');
     let key: Uint8Array;
     let lib: Library;
     try {
@@ -143,6 +157,7 @@ function showLock(env: Envelope): void {
       error.textContent = 'That password is not right. Try again.';
       button.disabled = false;
       button.textContent = 'Unlock';
+      form.classList.add('wrong');
       input.select();
       return;
     }
@@ -214,6 +229,37 @@ function startApp(lib: Library, key: Uint8Array): void {
   let lastViewHash = '#/';
   let itemPushed = false;
 
+  // Scroll positions per history entry, so Back returns to the same place in a long list.
+  history.scrollRestoration = 'manual';
+  const places = new Map<string, number>();
+  let place = '';
+  let restoring = 0;
+  window.addEventListener('scroll', () => { if (place && !restoring) places.set(place, window.scrollY); }, { passive: true });
+
+  /** Remember which history entry is on screen; returns its scroll position when it was seen before. */
+  function enterPlace(): number {
+    const known = (history.state as { place?: string } | null)?.place;
+    place = known ?? Math.random().toString(36).slice(2);
+    if (!known) history.replaceState({ ...(history.state ?? {}), place }, '');
+    return known ? places.get(known) ?? 0 : 0;
+  }
+
+  /** Lists can fill in a moment later (search results), so keep trying briefly until it fits. */
+  function scrollToPlace(y: number): void {
+    cancelAnimationFrame(restoring);
+    restoring = 0;
+    window.scrollTo(0, y);
+    if (!y) return;
+    const until = performance.now() + 4000;
+    const stop = () => { cancelAnimationFrame(restoring); restoring = 0; };
+    for (const ev of ['wheel', 'touchstart', 'keydown']) window.addEventListener(ev, stop, { once: true, passive: true });
+    const step = () => {
+      window.scrollTo(0, y);
+      restoring = Math.abs(window.scrollY - y) < 2 || performance.now() > until ? 0 : requestAnimationFrame(step);
+    };
+    restoring = requestAnimationFrame(step);
+  }
+
   const ctx: AppCtx = {
     idx,
     search: new SearchIndex(idx.items),
@@ -263,9 +309,9 @@ function startApp(lib: Library, key: Uint8Array): void {
     setThemeIcon();
   });
   const shareBtn = el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Share access', title: 'Share access', hidden: true }, icon('users', 19));
-  const lockBtn = el('button', { class: 'icon-btn hide-sm', type: 'button', 'aria-label': 'Lock', title: 'Lock library', onclick: () => { forgetKey(); location.reload(); } }, icon('lock', 19));
+  const lockBtn = el('button', { class: 'icon-btn ', type: 'button', 'aria-label': 'Lock library', title: 'Lock library', onclick: () => { forgetKey(); location.reload(); } }, icon('lock', 19));
   const searchBtn = el('button', { class: 'search-btn', type: 'button', 'aria-label': 'Search', onclick: () => spotlight.open() },
-    icon('search', 15), el('span', {}, 'Search'), el('kbd', {}, isMac ? '⌘K' : 'Ctrl K'));
+    icon('search', 15), el('span', {}, 'Search'), el('kbd', {}, searchShortcut));
 
   const header = el('header', { class: 'nav glass' },
     el('a', { class: 'logo', href: '#/' }, brandMark(15), el('span', { class: 'hide-sm' }, 'Library')),
@@ -276,6 +322,16 @@ function startApp(lib: Library, key: Uint8Array): void {
     : el('button', { type: 'button', 'data-tab': key, onclick: () => spotlight.open() }, icon(ico, 22), el('span', {}, label));
   const bottom = el('nav', { class: 'tabbar glass', 'aria-label': 'Sections' },
     tab('home', 'Home', 'home', '#/'), tab('browse', 'Browse', 'grid', '#/browse'), tab('search', 'Search', 'search', null), tab('saved', 'Saved', 'heart', '#/saved'));
+
+  // Tapping the section you are already in scrolls back to its top.
+  for (const bar of [header, bottom]) {
+    bar.addEventListener('click', (e) => {
+      const a = (e.target as HTMLElement).closest<HTMLAnchorElement>('a[href^="#"]');
+      if (!a || a.getAttribute('href') !== location.hash.replace(/^$/, '#/')) return;
+      e.preventDefault();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  }
 
   const main = el('main', { class: 'main', id: 'main' });
   app.replaceChildren(header, main, bottom);
@@ -308,10 +364,12 @@ function startApp(lib: Library, key: Uint8Array): void {
     const n = saved.favorites.length;
     savedCount.hidden = !n;
     savedCount.textContent = n > 99 ? '99+' : String(n);
+    savedLink.setAttribute('aria-label', n ? `Saved, ${plural(n, 'favorite')}` : 'Saved');
   }
 
   function renderView(hash: string): void {
     const r = parseRoute(hash);
+    const y = enterPlace();
     currentView?.destroy?.();
     currentView = r.name === 'browse' ? browseView(ctx, r.params)
       : r.name === 'saved' ? savedOverview(ctx, r.params)
@@ -320,7 +378,7 @@ function startApp(lib: Library, key: Uint8Array): void {
     currentKey = hash;
     lastViewHash = hash;
     main.replaceChildren(currentView.el);
-    window.scrollTo(0, 0);
+    scrollToPlace(y);
     syncHeader();
   }
 
@@ -351,8 +409,10 @@ function startApp(lib: Library, key: Uint8Array): void {
     const typing = t.matches('input, textarea, select');
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
-      if (spotlight.isOpen()) spotlight.close(); else spotlight.open();
-    } else if (e.key === '/' && !typing && !document.querySelector('dialog[open]')) {
+      // A dialog would cover the search panel, so finish with it first.
+      if (spotlight.isOpen()) spotlight.close();
+      else if (!document.querySelector('dialog[open], .sheet-open')) spotlight.open();
+    } else if (e.key === '/' && !typing && !document.querySelector('dialog[open], .sheet-open')) {
       e.preventDefault();
       spotlight.open();
     }

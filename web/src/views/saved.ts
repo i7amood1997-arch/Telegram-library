@@ -1,12 +1,14 @@
 // Saved: favorites, collections, and moving them to another device.
 import { type AppCtx, type View } from '../ctx';
-import { el, icon } from '../dom';
+import { el, icon, plural } from '../dom';
 import { VirtualGrid } from '../grid';
 import { collectionsRow } from './home';
 
 export function savedOverview(ctx: AppCtx, params?: URLSearchParams): View {
   const body = el('div', { class: 'saved-body' });
+  const summary = el('p', { class: 'title-sub' });
   const render = () => {
+    summary.textContent = `${plural(ctx.saved.favorites.length, 'favorite')} · ${plural(ctx.saved.collections.length, 'collection')}`;
     const nameInput = el('input', { type: 'text', id: 'new-collection', class: 'text-input', placeholder: 'e.g. Riyadh villa project', maxlength: '60', 'aria-label': 'New collection name' });
     const form = el('form', { class: 'new-col' }, nameInput,
       el('button', { class: 'pill primary sm', type: 'submit' }, icon('plus', 16), 'Create'));
@@ -31,7 +33,7 @@ export function savedOverview(ctx: AppCtx, params?: URLSearchParams): View {
   const root = el('div', { class: 'view wrap saved' },
     el('header', { class: 'big-title' }, el('div', {},
       el('h1', {}, 'Saved'),
-      el('p', { class: 'title-sub' }, `${ctx.saved.favorites.length} favorites · ${ctx.saved.collections.length} collections`))),
+      summary)),
     body);
   return { el: root, destroy: unsub };
 }
@@ -82,7 +84,7 @@ export function savedListView(ctx: AppCtx, which: string): View {
     const items = ids.map((id) => ctx.idx.byId.get(id)).filter((i) => i !== undefined);
     titleRow.replaceChildren(
       el('h1', {}, isFav ? 'Favorites' : col!.name),
-      el('p', { class: 'title-sub' }, `${items.length} ${items.length === 1 ? 'model' : 'models'}`));
+      el('p', { class: 'title-sub' }, plural(items.length, 'model')));
     if (col) {
       const rename = el('button', { class: 'pill secondary sm', type: 'button' }, icon('edit', 16), 'Rename');
       rename.addEventListener('click', () => {

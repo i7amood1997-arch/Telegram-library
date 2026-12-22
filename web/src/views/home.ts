@@ -1,7 +1,7 @@
 // Home: editorial hero with a featured carousel, new this week, bento categories, collections.
 import { card, metaLine, preview, studio, tilt } from '../cards';
 import { browseHref, type AppCtx, type View } from '../ctx';
-import { el, icon, relativeTime } from '../dom';
+import { el, icon, plural, relativeTime, searchShortcut } from '../dom';
 import type { Item } from '../types';
 
 const WEEK = 7 * 86400;
@@ -53,19 +53,31 @@ export function homeView(ctx: AppCtx): View {
       el('div', { class: 'cap-text' }, el('small', {}, 'Featured'), capTitle, capMeta),
       el('button', { class: 'pill primary sm', type: 'button', onclick: () => ctx.open(picks[current]) }, 'View')) : el('div', { class: 'stage-empty' }, icon('cube', 48)));
   tilt(stage);
+  // Swipe between featured models on touch screens.
+  let x0: number | null = null;
+  stage.addEventListener('touchstart', (e) => { x0 = e.touches[0].clientX; }, { passive: true });
+  stage.addEventListener('touchend', (e) => {
+    const dx = x0 === null ? 0 : e.changedTouches[0].clientX - x0;
+    x0 = null;
+    if (Math.abs(dx) < 40) return;
+    show(current + (dx < 0 ? 1 : -1));
+    swiped = performance.now();
+  }, { passive: true });
+  let swiped = -Infinity;
+  const still = matchMedia('(prefers-reduced-motion: reduce)');
   const timer = window.setInterval(() => {
     if (!stage.isConnected) { window.clearInterval(timer); return; }
-    if (!stage.matches(':hover') && !document.hidden) show(current + 1);
+    if (!stage.matches(':hover') && !document.hidden && !still.matches && performance.now() - swiped > 8000) show(current + 1);
   }, 5200);
 
   const hero = el('section', { class: 'hero' },
     el('div', { class: 'hero-text' },
       el('span', { class: 'eyebrow' }, el('i', { class: 'live' }), `Updated ${relativeTime(ctx.updatedAt)}${fresh.length ? ` · ${fresh.length.toLocaleString('en')} new this week` : ''}`),
       el('h1', {}, 'Every model.', el('br'), el('span', { class: 'fade' }, 'One library.')),
-      el('p', { class: 'lede' }, `${idx.lib.channels.length} Telegram channels, sorted into one place. Find a sofa, an olive tree or an HDRI, then open the post in a tap.`),
+      el('p', { class: 'lede' }, `${plural(idx.lib.channels.length, 'Telegram channel')}, sorted into one place. Find a sofa, an olive tree or an HDRI, then open the post in a tap.`),
       el('div', { class: 'cta' },
         el('a', { class: 'pill primary', href: '#/browse' }, 'Browse the library'),
-        el('button', { class: 'pill secondary', type: 'button', onclick: () => ctx.openSearch() }, 'Search', el('kbd', {}, '⌘K'))),
+        el('button', { class: 'pill secondary', type: 'button', onclick: () => ctx.openSearch() }, 'Search', el('kbd', {}, searchShortcut))),
       el('div', { class: 'stats' },
         el('div', { class: 'stat' }, el('b', {}, total.toLocaleString('en')), el('span', {}, 'models')),
         el('div', { class: 'stat' }, el('b', {}, String(idx.lib.channels.length)), el('span', {}, 'channels')),
@@ -88,7 +100,7 @@ export function homeView(ctx: AppCtx): View {
   const tiles = pickCats.map((c, i) => {
     const tile = el('a', { class: `tile ${sizes[i] ?? ''}`, href: browseHref({ g: c.group, cat: c.name }) },
       preview(c.cover!, ctx, 'pv tile-img'),
-      el('span', { class: 'tile-label frost' }, el('b', {}, c.name), el('span', {}, `${c.count.toLocaleString('en')} models`)));
+      el('span', { class: 'tile-label frost' }, el('b', {}, c.name), el('span', {}, plural(c.count, 'model'))));
     return tile;
   });
   const rest = cats.slice(pickCats.length);
@@ -138,14 +150,14 @@ export function collectionTile(ctx: AppCtx, name: string, ids: readonly string[]
   return el('a', { class: 'col', href },
     mosaic,
     el('b', {}, fav ? el('span', { class: 'col-fav' }, icon('heart', 15)) : null, name),
-    el('span', {}, `${ids.length} ${ids.length === 1 ? 'model' : 'models'}`));
+    el('span', {}, plural(ids.length, 'model')));
 }
 
 /** Favorites + up to `limit` collections + a "New collection" tile. */
 export function collectionsRow(ctx: AppCtx, limit = Infinity): HTMLElement {
   const cols = ctx.saved.collections.slice(0, limit);
   const newTile = el('a', { class: 'col', href: '#/saved?new=1' },
-    el('div', { class: 'mosaic new-col' }, icon('plus', 40)),
+    el('div', { class: 'mosaic add' }, icon('plus', 40)),
     el('b', {}, 'New collection'), el('span', {}, 'For your next project'));
   return el('div', { class: 'cols' },
     collectionTile(ctx, 'Favorites', ctx.saved.favorites, '#/saved/fav', true),

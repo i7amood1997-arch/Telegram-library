@@ -111,6 +111,33 @@ export function formatDate(unixSeconds: number): string {
   });
 }
 
+let locks = 0;
+/** Stop the page behind an overlay from scrolling. Overlays can stack, so calls are counted. */
+export function lockScroll(): () => void {
+  locks += 1;
+  if (locks === 1) {
+    // Hiding the scrollbar must not shift the page sideways.
+    const bar = window.innerWidth - document.documentElement.clientWidth;
+    document.body.style.paddingRight = bar > 0 ? `${bar}px` : '';
+  }
+  document.body.classList.add('lock');
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    locks -= 1;
+    if (locks) return;
+    document.body.classList.remove('lock');
+    document.body.style.paddingRight = '';
+  };
+}
+
+export const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+export const searchShortcut = isMac ? '⌘K' : 'Ctrl K';
+
+export const plural = (n: number, one: string, many = `${one}s`): string =>
+  `${n.toLocaleString('en')} ${n === 1 ? one : many}`;
+
 export function debounce<A extends unknown[]>(fn: (...a: A) => void, ms: number) {
   let t: number | undefined;
   return (...a: A) => {

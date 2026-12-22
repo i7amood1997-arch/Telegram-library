@@ -38,16 +38,17 @@ export function tilt(node: HTMLElement): void {
 
 // Studio look: most previews are product renders on a white background. Those are shown whole
 // (contain) on a soft studio tile; full scenes and photos keep filling the frame (cover).
-const lightCache = new Map<string, number>();
+interface Border { light: number; color: string }
+const borderCache = new Map<string, Border>();
 let probe: CanvasRenderingContext2D | null | undefined;
 const PROBE = 16;
 
-/** Share of the image border that is plain white (0..1). */
-function lightEdge(img: HTMLImageElement): number {
+/** Share of the image border that is a plain light backdrop (0..1), and the backdrop's colour. */
+function border(img: HTMLImageElement): Border {
   const key = img.currentSrc || img.src;
-  const known = lightCache.get(key);
+  const known = borderCache.get(key);
   if (known !== undefined) return known;
-  let result = 0;
+  let result: Border = { light: 0, color: '' };
   try {
     if (probe === undefined) {
       const c = document.createElement('canvas');
@@ -60,6 +61,7 @@ function lightEdge(img: HTMLImageElement): number {
       const d = probe.getImageData(0, 0, PROBE, PROBE).data;
       let edge = 0;
       let light = 0;
+      const sum = [0, 0, 0];
       for (let y = 0; y < PROBE; y++) {
         for (let x = 0; x < PROBE; x++) {
           if (x > 0 && x < PROBE - 1 && y > 0 && y < PROBE - 1) continue;
@@ -67,22 +69,25 @@ function lightEdge(img: HTMLImageElement): number {
           const lo = Math.min(d[i], d[i + 1], d[i + 2]);
           const hi = Math.max(d[i], d[i + 1], d[i + 2]);
           edge++;
-          if (lo > 226 && hi - lo < 20) light++;
+          if (lo > 226 && hi - lo < 20) { light++; for (let k = 0; k < 3; k++) sum[k] += d[i + k]; }
         }
       }
-      result = light / edge;
+      result = { light: light / edge, color: light ? `rgb(${sum.map((v) => Math.round(v / light)).join(' ')})` : '' };
     }
-  } catch { result = 0; }
-  lightCache.set(key, result);
+  } catch { /* keep the default */ }
+  borderCache.set(key, result);
   return result;
 }
 
 /** Mark `box` as a studio tile (cut-out render) or a bright photo, then fade the image in. */
 export function studio(img: HTMLImageElement, box: HTMLElement): void {
   const done = () => {
-    const light = lightEdge(img);
-    if (light >= 0.7) box.classList.add('cutout');
-    else if (light >= 0.3) box.classList.add('bright');
+    const { light, color } = border(img);
+    // The tile takes the render's own backdrop colour, so no edge shows around the picture.
+    if (light >= 0.3) {
+      box.classList.add(light >= 0.7 ? 'cutout' : 'bright');
+      box.style.setProperty('--studio', color);
+    }
     img.classList.add('ready');
   };
   if (img.complete && img.naturalWidth) done();
@@ -106,7 +111,7 @@ export function preview(item: Item, ctx: CardContext, cls = 'pv'): HTMLElement {
 export function favButton(item: Item, ctx: CardContext, cls = 'heart frost'): HTMLButtonElement {
   const on = ctx.saved.isFavorite(item.id);
   const btn = el('button', {
-    class: cls, type: 'button', 'data-fav': item.id, 'aria-pressed': String(on),
+    class: cls, type: 'button', 'data-fav': item.id, 'data-name': item.t, 'aria-pressed': String(on),
     'aria-label': on ? `Remove ${item.t} from Favorites` : `Add ${item.t} to Favorites`,
   }, icon('heart', 17));
   btn.addEventListener('click', (e) => {
@@ -119,7 +124,9 @@ export function favButton(item: Item, ctx: CardContext, cls = 'heart frost'): HT
 /** Keep every heart on screen in sync after favorites change anywhere. */
 export function syncFavButtons(saved: Saved): void {
   document.querySelectorAll<HTMLButtonElement>('[data-fav]').forEach((b) => {
-    b.setAttribute('aria-pressed', String(saved.isFavorite(b.dataset.fav!)));
+    const on = saved.isFavorite(b.dataset.fav!);
+    b.setAttribute('aria-pressed', String(on));
+    b.setAttribute('aria-label', `${on ? 'Remove' : 'Add'} ${b.dataset.name} ${on ? 'from' : 'to'} Favorites`);
   });
 }
 
