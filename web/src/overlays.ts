@@ -2,21 +2,36 @@
 import { card, favButton, preview } from './cards';
 import { browseHref, type AppCtx } from './ctx';
 import { similarItems } from './data';
-import { edgeFade, el, formatDate, formatSize, icon, relativeTime } from './dom';
+import { edgeFade, el, formatDate, formatSize, icon, lockScroll, relativeTime } from './dom';
 import type { Item, OwnerInfo } from './types';
 
 /** A <dialog> that animates out before closing (Escape, backdrop and buttons all use it). */
 function animatedDialog(cls: string, label: string) {
   const d = el('dialog', { class: cls, 'aria-label': label });
+  let unlock: (() => void) | null = null;
+  let timer = 0;
+  const show = () => {
+    window.clearTimeout(timer);
+    d.classList.remove('closing');
+    if (d.open) return;
+    unlock = lockScroll();
+    d.showModal();
+  };
   const close = () => {
     if (!d.open || d.classList.contains('closing')) return;
     d.classList.add('closing');
-    setTimeout(() => { d.classList.remove('closing'); d.close(); }, 260);
+    timer = window.setTimeout(() => d.close(), 220);
   };
+  d.addEventListener('close', () => {
+    window.clearTimeout(timer);
+    d.classList.remove('closing');
+    unlock?.();
+    unlock = null;
+  });
   d.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
   d.addEventListener('click', (e) => { if (e.target === d) close(); });
   document.body.append(d);
-  return { d, close };
+  return { d, show, close };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -24,14 +39,24 @@ function animatedDialog(cls: string, label: string) {
 // ---------------------------------------------------------------------------------------------
 
 export function createToaster(): (msg: string) => void {
-  const box = el('div', { class: 'toast glass', role: 'status', 'aria-live': 'polite' });
+  // A popover sits in the top layer, so messages show above an open dialog too.
+  const box = el('div', { class: 'toast glass', role: 'status', 'aria-live': 'polite', popover: 'manual' });
+  const inTopLayer = typeof box.showPopover === 'function';
   document.body.append(box);
   let t = 0;
   return (msg: string) => {
     box.textContent = msg;
-    box.classList.add('on');
     window.clearTimeout(t);
-    t = window.setTimeout(() => box.classList.remove('on'), 2400);
+    if (inTopLayer) {
+      if (box.matches(':popover-open')) box.hidePopover();
+      box.showPopover();
+      void box.offsetWidth;
+    }
+    box.classList.add('on');
+    t = window.setTimeout(() => {
+      box.classList.remove('on');
+      if (inTopLayer) t = window.setTimeout(() => box.hidePopover(), 300);
+    }, 2400);
   };
 }
 
@@ -40,12 +65,12 @@ export function createToaster(): (msg: string) => void {
 // ---------------------------------------------------------------------------------------------
 
 export function createLightbox(): (src: string, alt: string) => void {
-  const { d, close } = animatedDialog('lightbox', 'Preview image');
+  const { d, show, close } = animatedDialog('lightbox', 'Preview image');
   return (src, alt) => {
     const img = el('img', { src, alt });
     img.addEventListener('click', close);
     d.replaceChildren(img, el('button', { class: 'icon-btn lb-close glass', type: 'button', 'aria-label': 'Close', onclick: close }, icon('close', 20)));
-    d.showModal();
+    show();
   };
 }
 
@@ -54,7 +79,7 @@ export function createLightbox(): (src: string, alt: string) => void {
 // ---------------------------------------------------------------------------------------------
 
 export function createCollectionPicker(ctx: () => AppCtx): (item: Item) => void {
-  const { d, close } = animatedDialog('panel-dialog', 'Add to collection');
+  const { d, show, close } = animatedDialog('panel-dialog', 'Add to collection');
   return (item) => {
     const c = ctx();
     const render = () => {
@@ -86,7 +111,7 @@ export function createCollectionPicker(ctx: () => AppCtx): (item: Item) => void 
         form));
     };
     render();
-    d.showModal();
+    show();
   };
 }
 
@@ -100,26 +125,52 @@ function fadeShelf(node: HTMLElement): HTMLElement {
 // ---------------------------------------------------------------------------------------------
 
 export function createDetail(ctx: () => AppCtx, lightbox: (src: string, alt: string) => void) {
-  const { d, close } = animatedDialog('sheet', 'Model details');
+  const { d, show, close } = animatedDialog('sheet', 'Model details');
   let onClose: (() => void) | null = null;
-  d.addEventListener('close', () => { onClose?.(); });
+  let unsub: (() => void) | null = null;
+  d.addEventListener('close', () => { unsub?.(); unsub = null; onClose?.(); });
 
-  // Swipe down from the top of the sheet to dismiss it on touch screens.
-  let y0: number | null = null;
+  // Swipe down from the top of the sheet to dismiss it on touch screens. The gesture is decided
+  // on the first movement, so sideways swipes scroll the similar models instead.
+  let start: { x: number; y: number; t: number } | null = null;
+  let dragging = false;
   let dy = 0;
-  d.addEventListener('touchstart', (e) => { if (d.scrollTop <= 0) { y0 = e.touches[0].clientY; dy = 0; } }, { passive: true });
-  d.addEventListener('touchmove', (e) => {
-    if (y0 === null) return;
-    dy = Math.max(0, e.touches[0].clientY - y0);
-    if (dy > 0) { d.style.transition = 'none'; d.style.transform = `translateY(${dy}px)`; }
+  const settle = () => { d.style.transition = ''; d.style.translate = ''; };
+  d.addEventListener('touchstart', (e) => {
+    dragging = false;
+    dy = 0;
+    start = e.touches.length === 1 && d.scrollTop <= 0
+      ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: e.timeStamp } : null;
   }, { passive: true });
-  d.addEventListener('touchend', () => {
-    if (y0 === null) return;
-    d.style.transition = '';
-    d.style.transform = '';
-    if (dy > 110) close();
-    y0 = null;
-  });
+  d.addEventListener('touchmove', (e) => {
+    if (!start) return;
+    const x = e.touches[0].clientX - start.x;
+    const y = e.touches[0].clientY - start.y;
+    if (!dragging) {
+      if (Math.abs(x) < 6 && Math.abs(y) < 6) return;
+      if (y <= Math.abs(x)) { start = null; return; }
+      dragging = true;
+      d.style.transition = 'none';
+    }
+    e.preventDefault(); // this is a drag now, not a scroll
+    dy = Math.max(0, y);
+    d.style.translate = `0 ${dy}px`;
+  }, { passive: false });
+  const release = (e: TouchEvent) => {
+    if (!start || !dragging) return;
+    const speed = dy / Math.max(1, e.timeStamp - start.t);
+    start = null;
+    dragging = false;
+    if (e.type === 'touchend' && (dy > 120 || (speed > 0.5 && dy > 24))) {
+      // Leave from where the finger let go.
+      d.style.transition = 'translate .22s cubic-bezier(.3, .7, .4, 1)';
+      d.style.translate = '0 100%';
+      close();
+    } else settle();
+  };
+  d.addEventListener('touchend', release);
+  d.addEventListener('touchcancel', release);
+  d.addEventListener('close', settle);
 
   function row(labelText: string, value: Node | string | null): HTMLElement | null {
     if (value === null || value === '') return null;
@@ -142,7 +193,14 @@ export function createDetail(ctx: () => AppCtx, lightbox: (src: string, alt: str
     }
 
     const fav = favButton(item, c, 'round');
-    const inCols = c.saved.collectionsWith(item.id);
+    const colLabel = el('span');
+    const syncCols = () => {
+      const names = c.saved.collectionsWith(item.id).map((x) => x.name);
+      colLabel.textContent = names.length ? `In ${names.join(', ')}` : 'Add to Collection…';
+    };
+    syncCols();
+    unsub?.();
+    unsub = c.saved.subscribe(syncCols);
     const similar = similarItems(c.idx, item, 12);
     const simCtx = { ...c, open: (it: Item) => { onClose = null; open(it, closed); history.replaceState(history.state, '', `${location.pathname}${location.search}#/m/${encodeURIComponent(it.id)}`); } };
 
@@ -173,23 +231,25 @@ export function createDetail(ctx: () => AppCtx, lightbox: (src: string, alt: str
             row('Materials', item.m.join(', ')),
             row('Colors', item.co.join(', '))),
           item.tg.length ? el('div', { class: 'tags' }, item.tg.map((t) => link(`#${t}`, browseHref({ q: t })))) : null,
-          el('div', { class: 'group-list files' }, item.f.map(([name, size]) =>
-            el('div', { class: 'row' }, el('span', {}, icon('file', 15), el('span', { class: 'fname' }, name)), el('span', {}, formatSize(size))))),
           el('div', { class: 'group-list' },
             el('button', { class: 'row action-row', type: 'button', onclick: () => c.pickCollections(item) },
-              el('span', {}, inCols.length ? `In ${inCols.map((x) => x.name).join(', ')}` : 'Add to Collection…'), icon('chevron-right', 16)),
+              colLabel, icon('chevron-right', 16)),
             el('button', { class: 'row action-row', type: 'button', onclick: async () => {
               try { await navigator.clipboard.writeText(item.l); c.toast('Telegram link copied'); } catch { c.toast('Could not copy the link'); }
             } }, el('span', {}, 'Copy Telegram Link'), icon('copy', 16))),
-          item.cap ? el('details', { class: 'caption' }, el('summary', {}, 'Original post text'), el('p', { dir: 'auto' }, item.cap)) : null,
           item.p ? null : el('p', { class: 'muted small' }, 'Not categorized yet. Details may be incomplete.'),
-        )),
+        ),
+        el('div', { class: 'd-files' },
+          el('div', { class: 'group-list files' }, item.f.map(([name, size]) =>
+            el('div', { class: 'row' }, el('span', {}, icon('file', 15), el('span', { class: 'fname' }, name)), el('span', {}, formatSize(size))))),
+          item.cap ? el('details', { class: 'caption' }, el('summary', {}, icon('chevron-right', 14), 'Original post text'), el('p', { dir: 'auto' }, item.cap)) : null)),
       similar.length ? el('section', { class: 'd-similar' },
         el('div', { class: 'sec-head' }, el('h2', {}, 'You might also like'), link('See all', browseHref({ g: item.g, cat: item.c }))),
         fadeShelf(el('div', { class: 'shelf', role: 'list' }, similar.map((it) => card(it, simCtx))))) : null,
     ].filter(Boolean) as Node[]));
-    if (!d.open) d.showModal();
+    show();
     d.scrollTop = 0;
+    d.style.translate = '';
   }
 
   return {
@@ -204,7 +264,7 @@ export function createDetail(ctx: () => AppCtx, lightbox: (src: string, alt: str
 // ---------------------------------------------------------------------------------------------
 
 export function createShareDialog(owner: OwnerInfo): () => void {
-  const { d, close } = animatedDialog('panel-dialog', 'Share access');
+  const { d, show, close } = animatedDialog('panel-dialog', 'Share access');
   const copyButton = (labelText: string, text: string) => {
     const b = el('button', { class: 'pill secondary sm', type: 'button' }, icon('copy', 15), labelText);
     b.addEventListener('click', async () => {
@@ -229,6 +289,6 @@ export function createShareDialog(owner: OwnerInfo): () => void {
         : el('p', { class: 'empty-note' }, 'No guests yet.'),
       owner.secret_guests ? el('p', { class: 'muted small' }, `${owner.secret_guests} more guest password(s) are set in the GUEST_PASSWORDS secret.`) : null,
       el('p', { class: 'muted small' }, 'To add or remove a guest, run the “Sync library” workflow with mode add-guest or remove-guest and the guest’s name.')));
-    d.showModal();
+    show();
   };
 }

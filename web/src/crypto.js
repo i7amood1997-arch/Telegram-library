@@ -6,7 +6,16 @@ const encoder = new TextEncoder();
 
 /** @param {string} s */
 export function b64decode(s) {
-  return Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  const pad = s.endsWith('==') ? 2 : s.endsWith('=') ? 1 : 0;
+  const out = new Uint8Array((s.length / 4) * 3 - pad);
+  // In slices: the library is tens of megabytes, and phones must not hold a second full copy.
+  const step = 1 << 20;
+  let at = 0;
+  for (let i = 0; i < s.length; i += step) {
+    const part = atob(s.slice(i, i + step));
+    for (let k = 0; k < part.length; k++) out[at++] = part.charCodeAt(k);
+  }
+  return out;
 }
 
 /** @param {Uint8Array} bytes */

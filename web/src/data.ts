@@ -43,6 +43,7 @@ export interface Indexed {
   categoriesByGroup: Map<string, CategoryInfo[]>;
   styleCounts: Map<string, number>;
   tagCounts: [string, number][]; // most used first
+  orders: Map<Sort, Item[]>; // whole library per sort order, filled on demand
 }
 
 const EMPTY: string[] = Object.freeze([]) as unknown as string[];
@@ -92,7 +93,7 @@ export function indexLibrary(lib: Library): Indexed {
     categoriesByGroup.set(g, list);
   }
   const tagCounts = [...tags.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4000);
-  return { lib, items, byId, channelName, groups, categories, categoriesByGroup, styleCounts, tagCounts };
+  return { lib, items, byId, channelName, groups, categories, categoriesByGroup, styleCounts, tagCounts, orders: new Map() };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -141,46 +142,72 @@ export function facetValue(item: Item, key: FacetKey): string {
   }
 }
 
-type Except = FacetKey | 'group' | 'added' | 'thumb' | null;
+type CountKey = FacetKey | 'group';
 
-export function passes(item: Item, f: Filters, except: Except, now: number): boolean {
-  if (except !== 'group' && f.group && item.g !== f.group) return false;
-  for (const def of FACETS) {
-    if (def.key === except) continue;
-    const sel = f.facets[def.key];
-    if (sel.size && !sel.has(facetValue(item, def.key))) return false;
-  }
-  if (except !== 'added' && f.added) {
-    const secs = ADDED.find((a) => a.value === f.added)!.seconds;
-    if (item.d < now - secs) return false;
-  }
-  if (except !== 'thumb' && f.thumb && !item.th) return false;
-  return true;
+export interface Analysis {
+  results: Item[];
+  /** Per filter: how many models each value would show, given all the other filters. */
+  counts: Record<CountKey, Map<string, number>>;
 }
 
-export function applyFilters(base: Item[], f: Filters, ranked: boolean): Item[] {
-  const now = Date.now() / 1000;
-  const out = base.filter((i) => passes(i, f, null, now));
-  const sort = f.sort === 'relevance' && !ranked ? 'new' : f.sort;
-  switch (sort) {
-    case 'new': out.sort((a, b) => b.d - a.d); break;
-    case 'old': out.sort((a, b) => a.d - b.d); break;
-    case 'title': out.sort((a, b) => a.t.localeCompare(b.t)); break;
-    case 'size': out.sort((a, b) => b.sz - a.sz); break;
-    default: break;
-  }
-  return out;
-}
-
-export function facetCounts(base: Item[], f: Filters, key: FacetKey | 'group'): Map<string, number> {
-  const now = Date.now() / 1000;
-  const counts = new Map<string, number>();
+/**
+ * Filters and counts everything in a single pass (this runs on every tap, over the whole
+ * library). A model that fails exactly one filter still counts towards that filter's values.
+ */
+export function analyze(base: Item[], f: Filters): Analysis {
+  const since = f.added ? Date.now() / 1000 - ADDED.find((a) => a.value === f.added)!.seconds : 0;
+  const active = FACETS.filter((d) => f.facets[d.key].size).map((d) => d.key);
+  const keys = FACETS.map((d) => d.key);
+  const counts = { group: new Map() } as Analysis['counts'];
+  for (const k of keys) counts[k] = new Map();
+  const bump = (k: CountKey, v: string) => counts[k].set(v, (counts[k].get(v) ?? 0) + 1);
+  const results: Item[] = [];
   for (const it of base) {
-    if (!passes(it, f, key, now)) continue;
-    const v = key === 'group' ? it.g : facetValue(it, key);
-    counts.set(v, (counts.get(v) ?? 0) + 1);
+    if (it.d < since || (f.thumb && !it.th)) continue;
+    let failed: CountKey | null = f.group && it.g !== f.group ? 'group' : null;
+    let fails = failed ? 1 : 0;
+    for (const k of active) {
+      if (f.facets[k].has(facetValue(it, k))) continue;
+      failed = k;
+      if (++fails > 1) break;
+    }
+    if (fails > 1) continue;
+    if (failed) { bump(failed, failed === 'group' ? it.g : facetValue(it, failed)); continue; }
+    results.push(it);
+    bump('group', it.g);
+    for (const k of keys) bump(k, facetValue(it, k));
   }
-  return counts;
+  return { results, counts };
+}
+
+function sortBy(items: Item[], sort: Exclude<Sort, 'relevance'>): Item[] {
+  switch (sort) {
+    case 'new': return [...items].sort((a, b) => b.d - a.d);
+    case 'old': return [...items].sort((a, b) => a.d - b.d);
+    case 'size': return [...items].sort((a, b) => b.sz - a.sz);
+    case 'title': {
+      // Plain comparison of lower-case titles: many times faster than locale-aware sorting, which
+      // would freeze a phone for seconds on this many models.
+      const keyed = items.map((it) => ({ it, k: it.t.toLowerCase() }));
+      keyed.sort((a, b) => (a.k < b.k ? -1 : a.k > b.k ? 1 : 0));
+      return keyed.map((x) => x.it);
+    }
+  }
+}
+
+/** Whole library in a given order; each order is sorted once and then reused. */
+export function sortedLibrary(idx: Indexed, sort: Sort): Item[] {
+  if (sort === 'new' || sort === 'relevance') return idx.items;
+  let list = idx.orders.get(sort);
+  if (!list) {
+    list = sortBy(idx.items, sort);
+    idx.orders.set(sort, list);
+  }
+  return list;
+}
+
+export function sortItems(items: Item[], sort: Sort): Item[] {
+  return sort === 'relevance' ? items : sortBy(items, sort);
 }
 
 export function activeFilterCount(f: Filters): number {

@@ -19,8 +19,6 @@ export interface AppCtx extends CardContext {
 export interface View {
   el: HTMLElement;
   destroy?: () => void;
-  /** Browse view only: live-update the search query from the header field. */
-  setQuery?: (q: string) => void;
 }
 
 export const browseHref = (params: Record<string, string>): string => {
