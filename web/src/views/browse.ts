@@ -185,7 +185,7 @@ export function browseView(ctx: AppCtx, params: URLSearchParams): View {
     for (const def of FACETS) {
       if (def.key === 'cat') continue; // categories are the chips row
       const sel = f.facets[def.key];
-      const values = ordered(def.key, [...new Set([...idx.items.map((i) => facetValue(i, def.key)), ...sel])]);
+      const values = ordered(def.key, [...new Set([...idx.rows.map((i) => facetValue(i, def.key)), ...sel])]);
       const rows = values.map((value) => {
         const id = `f-${def.key}-${value}`.replace(/[^\w-]/g, '_');
         const box = el('input', { type: 'checkbox', role: 'switch', id });
@@ -236,7 +236,7 @@ export function browseView(ctx: AppCtx, params: URLSearchParams): View {
   }
 
   function update(): void {
-    last = analyze(ranked ?? sortedLibrary(idx, f.sort), f);
+    last = analyze(idx, ranked ?? sortedLibrary(idx, f.sort), f);
     const results = ranked ? sortItems(last.results, f.sort) : last.results;
     grid.setItems(results);
     title.textContent = heading();

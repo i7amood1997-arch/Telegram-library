@@ -3,7 +3,7 @@
 ## Data flow
 
 ```
-GitHub Actions "Sync library" (cron */30, manual, push to main)
+GitHub Actions "Sync library" (four times a day, manual, push to main)
   1. checkout main → ./app, data branch → ./data (git worktree)
   2. python -m pipeline.main sync --data-dir ../data
        Store.load()          decrypt data/db.enc (SITE_PASSWORD, falls back to SITE_PASSWORD_OLD)
@@ -19,7 +19,9 @@ GitHub Actions "Sync library" (cron */30, manual, push to main)
                              download phase and the rest is retried next run
        classify()            collect finished Claude batches; submit a new batch (≥ 40 pending)
                              or classify directly (capped per run)
+       prepare_visual()      fingerprint new previews, find reposts (pipeline/visual.py)
        build_library()       slim browser index
+       publish_visual()      similar models + photo search files → visual-site/<token>/
        Store.save()          write library.enc / db.enc only if content changed
   3. commit + push ./data when changed
   4. build web/ (Vite), add library.enc + thumbs/, deploy to GitHub Pages
@@ -94,6 +96,28 @@ archive message: `t.me/<username>/<id>` for public channels, `t.me/c/<id>/<id>` 
 One request ≈ 1.3k input tokens (a ~480px image plus text) and ≈ 200 output tokens. With
 Haiku-class pricing that is a fraction of a cent per model. The batch API halves this for the
 initial backfill, so a few thousand models costs a few dollars once. Afterwards, new posts cost cents per month.
+
+## Picture matching (`pipeline/visual.py`)
+
+Three features share one set of fingerprints: hidden reposts, "Looks like this", photo search.
+
+- **Cache**: per preview a 16×16 colour miniature and a 384-number vector from DINOv2-small
+  (Apache 2.0, 4-bit ONNX, pinned by checksum). Kept in the Actions cache, never in the data
+  branch; if it is lost it is recomputed. New previews are embedded within
+  `VISUAL_BUDGET_SECONDS`, so a full rebuild takes several runs.
+- **Same picture**: miniatures agree → colours agree (colour versions stay separate) → fine
+  detail agrees in ≥ 72% of blocks (survives watermarks; tells material spheres apart).
+- **Reposts**: same picture, or same archive sizes with a similar picture. Several archives posted
+  under one photo are different models: they never merge with each other, and merge with a post
+  elsewhere only if the file name or size matches too. The oldest post represents the group;
+  the others carry `du` (its id), are hidden in lists and shown under "Also posted in".
+- **Site files**: `visual/<token>/n<k>.bin` holds 12 neighbours (library row numbers) for 1024
+  models; `vectors.bin` holds 64 signed bytes per model. `vis` in the library names the matching
+  folder. The files contain no names; without the library the row numbers mean nothing.
+- **Photo search** runs the same model in a Web Worker (onnxruntime-web, WebAssembly). The photo
+  never leaves the device.
+- The step is optional: if it fails, the library is published without `vis`, and the website falls
+  back to suggestions by category and tags.
 
 ## Log hygiene
 

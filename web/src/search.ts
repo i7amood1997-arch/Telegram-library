@@ -20,7 +20,7 @@ export class SearchIndex {
   private seq = 0;
   private pending = new Map<number, (r: SearchReply) => void>();
 
-  constructor(private readonly items: Item[]) {}
+  constructor(private readonly items: Item[], private readonly reposts: ReadonlyMap<string, Item[]>) {}
 
   warm(): Promise<void> {
     this.ready ??= this.start();
@@ -41,7 +41,7 @@ export class SearchIndex {
         const docs = this.items.slice(from, from + SLICE).map((it): Doc => [
           it.t,
           `${it.tg.join(' ')} ${it.c} ${it.g} ${it.s} ${it.r}`,
-          `${it.f.map((f) => f[0]).join(' ')} ${it.m.join(' ')} ${it.co.join(' ')} ${it.cap.slice(0, CAPTION_SEARCH_CHARS)}`,
+          `${it.f.map((f) => f[0]).join(' ')} ${(this.reposts.get(it.id) ?? []).map((r) => `${r.t} ${r.f[0]?.[0] ?? ''}`).join(' ')} ${it.m.join(' ')} ${it.co.join(' ')} ${it.cap.slice(0, CAPTION_SEARCH_CHARS)}`,
         ]);
         from += SLICE;
         const last = from >= this.items.length;

@@ -395,6 +395,53 @@ def write_outputs(stats: dict[str, Any], channel_lines: list[str] | None = None)
                 fh.write(f"{k}={v}\n")
 
 
+def prepare_visual(settings: Settings, store: Store, active: set[int] | None,
+                   stats: dict[str, Any]) -> tuple[Any, dict[str, str]] | None:
+    """Fingerprint new previews and find repeated posts. Optional: never fails the run."""
+    if not settings.visual_dir:
+        return None
+    try:
+        from .build_index import active_items
+        from .visual import VisualCache, group_duplicates
+
+        root = Path(settings.visual_dir)
+        items = active_items(store.db, active)
+        cache = VisualCache(root / "cache.npz", store.thumbs_dir,
+                            (it["thumb"] for it in items if it.get("thumb")))
+        cache.add_signatures()
+        stats["visual_same"] = cache.find_same()
+        cache.save()
+        stats["visual_embedded"] = cache.add_embeddings(root / "model.onnx",
+                                                        settings.visual_budget_s)
+        cache.save()
+        stats["visual_missing"] = int((~cache.has_emb).sum())
+        duplicates = group_duplicates(items, cache)
+        stats["duplicates"] = len(duplicates)
+        return cache, duplicates
+    except Exception as exc:
+        log.warning("visual step skipped (%s)", type(exc).__name__)
+        return None
+
+
+def publish_visual(settings: Settings, library: dict[str, Any], cache: Any,
+                   stats: dict[str, Any]) -> None:
+    """Write similar-model and photo-search files; the library names the matching folder."""
+    import shutil
+
+    from .visual import site_token, write_site_files
+
+    out = Path(settings.visual_dir + "-site")  # outside the cached folder
+    shutil.rmtree(out, ignore_errors=True)
+    try:
+        token = site_token(library["items"], cache)
+        if token:
+            stats["visual_published"] = write_site_files(library["items"], cache, out / token)
+            library["vis"] = token
+    except Exception as exc:
+        log.warning("visual files not published (%s)", type(exc).__name__)
+        shutil.rmtree(out, ignore_errors=True)
+
+
 def run(mode: str, data_dir: Path) -> int:
     from collections import defaultdict
 
@@ -466,7 +513,10 @@ def run(mode: str, data_dir: Path) -> int:
     # disappears from the site; its data stays in db.enc in case it is added back).
     active = {int(cid) for cid, ch in store.db["channels"].items()
               if ch.get("ref") in settings.channels} if settings.channels else None
-    library = build_library(store.db, tax, active)
+    visual = prepare_visual(settings, store, active, stats)
+    library = build_library(store.db, tax, active, visual[1] if visual else None)
+    if visual:
+        publish_visual(settings, library, visual[0], stats)
     wrote = store.save(library, now=time.time())
     stats["items_total"] = len(library["items"])
     stats["site_passwords"] = len(store.site_passwords)

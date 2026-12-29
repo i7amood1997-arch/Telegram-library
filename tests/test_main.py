@@ -91,6 +91,52 @@ def test_sync_end_to_end(tmp_path, monkeypatch, capsys):
     assert len(lib["items"]) == 1 and len(lib["items"][0]["f"]) == 2
 
 
+def test_sync_with_picture_matching(tmp_path, monkeypatch, capsys):
+    """A repost is marked, the picture files match the library, and a failure is harmless."""
+    import numpy as np
+
+    from pipeline import visual
+
+    env(monkeypatch)
+    data, vis = tmp_path / "data", tmp_path / "visual"
+    monkeypatch.setenv("VISUAL_DIR", str(vis))
+    feed = [Msg(1, T0, "photo"),
+            Msg(2, T0 + 5, "archive", file_name="Lovely_Sofa.rar", size=5_000_000),
+            Msg(31, T0 + 90_000, "photo"),
+            Msg(32, T0 + 90_005, "archive", file_name="Repost.rar", size=5_000_000),
+            Msg(61, T0 + 190_000, "photo"),
+            Msg(62, T0 + 190_005, "archive", file_name="Other.rar", size=9_000_000)]
+    install_fakes(monkeypatch, feed)
+
+    def fake_embeddings(self, model_path, budget_s):
+        self.emb[:] = np.random.default_rng(1).integers(40, 90, self.emb.shape)
+        self.has_emb[:] = True
+        return len(self.names)
+
+    monkeypatch.setattr(visual.VisualCache, "add_embeddings", fake_embeddings)
+    assert pm.main(["sync", "--data-dir", str(data)]) == 0
+    lib = crypto.decrypt_json_multi((data / "library.enc").read_text(), "pw")
+    assert {it["id"]: it.get("du") for it in lib["items"]} == {
+        "777:2": None, "777:32": "777:2", "777:62": None}
+    folder = tmp_path / "visual-site" / lib["vis"]
+    assert sorted(p.name for p in folder.iterdir()) == ["n0.bin", "vectors.bin"]
+    logs = capsys.readouterr()
+    assert "Lovely" not in logs.out + logs.err and "Repost" not in logs.out + logs.err
+
+    # Nothing new: the library stays as it is and the same folder is published again.
+    before = (data / "library.enc").read_text()
+    assert pm.main(["sync", "--data-dir", str(data)]) == 0
+    assert (data / "library.enc").read_text() == before and folder.exists()
+
+    def broken(self):
+        raise RuntimeError("Lovely")
+
+    monkeypatch.setattr(visual.VisualCache, "find_same", broken)
+    assert pm.main(["sync", "--data-dir", str(data)]) == 0
+    lib = crypto.decrypt_json_multi((data / "library.enc").read_text(), "pw")
+    assert "vis" not in lib and len(lib["items"]) == 3
+
+
 def test_missing_config_fails(tmp_path, monkeypatch):
     for k in ("SITE_PASSWORD", "TG_SESSION"):
         monkeypatch.delenv(k, raising=False)

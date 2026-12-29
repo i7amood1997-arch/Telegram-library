@@ -18,6 +18,7 @@ export interface Item {
   /** channel id */ ch: number;
   /** Telegram deep link */ l: string;
   /** thumbnail file name */ th: string | null;
+  /** repost of this model (its id); only on repeated posts */ du?: string;
 }
 
 export interface Taxonomy {
@@ -33,6 +34,7 @@ export interface Library {
   taxonomy: Taxonomy;
   channels: { id: number; title: string }[];
   items: Item[];
+  /** folder of the picture-matching files that belong to this library */ vis?: string;
 }
 
 export type FacetKey = 'cat' | 'style' | 'engine' | 'version' | 'channel';

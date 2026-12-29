@@ -100,6 +100,8 @@ class Settings:
     batch_threshold: int = 2500
     max_batch_items: int = 30000
     time_budget_s: int = 20 * 60
+    visual_dir: str = ""  # cache and model for picture matching; empty = off
+    visual_budget_s: int = 5 * 60
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -121,6 +123,8 @@ class Settings:
             batch_threshold=int(_env("BATCH_THRESHOLD") or 2500),
             max_batch_items=int(_env("MAX_BATCH_ITEMS") or 30000),
             time_budget_s=int(_env("TIME_BUDGET_SECONDS") or 20 * 60),
+            visual_dir=_env("VISUAL_DIR"),
+            visual_budget_s=int(_env("VISUAL_BUDGET_SECONDS") or 5 * 60),
         )
 
     def missing(self, *, telegram: bool = True) -> list[str]:

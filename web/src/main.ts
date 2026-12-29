@@ -4,7 +4,7 @@ import { syncFavButtons } from './cards';
 import { b64decode, b64encode, decryptWithKey, deriveKey, parseEnvelope } from './crypto.js';
 import { type AppCtx, type View } from './ctx';
 import { indexLibrary } from './data';
-import { el, icon, plural, safeLocal, safeSession, searchShortcut, storage } from './dom';
+import { el, icon, pasteShortcut, plural, safeLocal, safeSession, searchShortcut, storage } from './dom';
 import {
   createCollectionPicker, createDetail, createLightbox, createShareDialog, createToaster,
 } from './overlays';
@@ -14,7 +14,9 @@ import { createSpotlight } from './spotlight';
 import type { Item, Library, OwnerInfo } from './types';
 import { browseView } from './views/browse';
 import { homeView } from './views/home';
+import { photoView, pictureFrom, setPhoto } from './views/photo';
 import { savedListView, savedOverview } from './views/saved';
+import { Vision } from './vision';
 
 // ---------------------------------------------------------------------------------------------
 // Data location & persistence keys
@@ -202,6 +204,7 @@ function migrateLegacyUrl(): void {
 type Route =
   | { name: 'home' }
   | { name: 'browse'; params: URLSearchParams }
+  | { name: 'photo' }
   | { name: 'saved'; params: URLSearchParams }
   | { name: 'saved-list'; which: string }
   | { name: 'item'; id: string };
@@ -211,6 +214,7 @@ function parseRoute(hash: string): Route {
   const [path, query = ''] = h.split('?');
   if (path.startsWith('/m/')) return { name: 'item', id: decodeURIComponent(path.slice(3)) };
   if (path === '/browse') return { name: 'browse', params: new URLSearchParams(query) };
+  if (path === '/photo') return { name: 'photo' };
   if (path === '/saved') return { name: 'saved', params: new URLSearchParams(query) };
   if (path.startsWith('/saved/')) return { name: 'saved-list', which: decodeURIComponent(path.slice(7)) };
   return { name: 'home' };
@@ -262,7 +266,7 @@ function startApp(lib: Library, key: Uint8Array): void {
 
   const ctx: AppCtx = {
     idx,
-    search: new SearchIndex(idx.items),
+    search: new SearchIndex(idx.items, idx.reposts),
     saved,
     updatedAt: lib.updated_at,
     thumbUrl: (name) => `${DATA_BASE}thumbs/${name}`,
@@ -282,6 +286,15 @@ function startApp(lib: Library, key: Uint8Array): void {
     toast,
     openSearch: () => {},
     pickCollections: (item) => picker(item),
+    vision: new Vision(idx, DATA_BASE),
+    pasteKey: pasteShortcut,
+    searchPhoto: async (file) => {
+      if (file && !(await setPhoto(file))) { toast('That picture could not be opened. Try a JPG or PNG.'); return; }
+      // Leave dialogs and search first; a new photo on the photo page starts over.
+      if (spotlight.isOpen()) spotlight.close();
+      if (parseRoute(location.hash).name === 'photo') renderView('#/photo');
+      else location.hash = '#/photo';
+    },
   };
   const picker = createCollectionPicker(() => ctx);
   const detail = createDetail(() => ctx, lightbox);
@@ -354,7 +367,7 @@ function startApp(lib: Library, key: Uint8Array): void {
       if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     });
     placePill();
-    const tabKey = r.name === 'saved' || r.name === 'saved-list' ? 'saved' : r.name === 'browse' ? 'browse' : 'home';
+    const tabKey = r.name === 'saved' || r.name === 'saved-list' ? 'saved' : r.name === 'browse' ? 'browse' : r.name === 'photo' ? 'search' : 'home';
     bottom.querySelectorAll<HTMLElement>('[data-tab]').forEach((a) => {
       if (a.dataset.tab === tabKey) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     });
@@ -372,6 +385,7 @@ function startApp(lib: Library, key: Uint8Array): void {
     const y = enterPlace();
     currentView?.destroy?.();
     currentView = r.name === 'browse' ? browseView(ctx, r.params)
+      : r.name === 'photo' ? photoView(ctx)
       : r.name === 'saved' ? savedOverview(ctx, r.params)
         : r.name === 'saved-list' ? savedListView(ctx, r.which)
           : homeView(ctx);
@@ -416,6 +430,30 @@ function startApp(lib: Library, key: Uint8Array): void {
       e.preventDefault();
       spotlight.open();
     }
+  });
+
+  // Paste or drop a picture anywhere to search with it.
+  document.addEventListener('paste', (e) => {
+    const f = pictureFrom(e.clipboardData);
+    if (f) { e.preventDefault(); void ctx.searchPhoto(f); }
+  });
+  const hint = el('div', { class: 'drop-hint', 'aria-hidden': 'true' }, el('div', {}, icon('image', 34), 'Drop to find similar models'));
+  document.body.append(hint);
+  let over = 0;
+  const hasFile = (e: DragEvent) => [...(e.dataTransfer?.types ?? [])].includes('Files');
+  document.addEventListener('dragover', (e) => {
+    if (!hasFile(e)) return;
+    e.preventDefault();
+    hint.classList.add('on');
+    window.clearTimeout(over);
+    over = window.setTimeout(() => hint.classList.remove('on'), 200);
+  });
+  document.addEventListener('drop', (e) => {
+    if (!hasFile(e)) return;
+    e.preventDefault();
+    hint.classList.remove('on');
+    const f = pictureFrom(e.dataTransfer);
+    if (f) void ctx.searchPhoto(f); else toast('Drop a picture (JPG or PNG).');
   });
 
   // Owner-only: guest passwords to share (owner.enc opens with the owner's key only).
