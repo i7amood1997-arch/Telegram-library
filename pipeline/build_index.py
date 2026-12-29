@@ -13,16 +13,33 @@ INDEX_FORMAT = 2
 SITE_CAPTION_CHARS = 120
 
 
-def build_library(db: dict[str, Any], tax: Taxonomy, active_channel_ids: set[int] | None = None
-                  ) -> dict[str, Any]:
+def active_items(db: dict[str, Any], active_channel_ids: set[int] | None) -> list[dict[str, Any]]:
+    return [it for it in db.get("items", {}).values()
+            if active_channel_ids is None or it["channel_id"] in active_channel_ids]
+
+
+def _classified(item: dict[str, Any]) -> bool:
+    return (item.get("classification") or {}).get("category") not in (None, "Uncategorized")
+
+
+def build_library(db: dict[str, Any], tax: Taxonomy, active_channel_ids: set[int] | None = None,
+                  duplicates: dict[str, str] | None = None) -> dict[str, Any]:
+    """`duplicates` maps a repeated post to the post that represents it (see visual.py)."""
     channels = db.get("channels", {})
+    duplicates = duplicates or {}
+    items = active_items(db, active_channel_ids)
+    # A model nobody could classify yet borrows the category of a repost that has one.
+    lent: dict[str, dict[str, Any]] = {}
+    for item in items:
+        if item["id"] in duplicates and _classified(item):
+            lent.setdefault(duplicates[item["id"]], item["classification"])
     out_items: list[dict[str, Any]] = []
-    for item in db.get("items", {}).values():
+    for item in items:
         cid = item["channel_id"]
-        if active_channel_ids is not None and cid not in active_channel_ids:
-            continue
         ch = channels.get(str(cid), {})
         cls = item.get("classification") or fallback(item)
+        if not _classified(item):
+            cls = lent.get(item["id"], cls)
         link_id = item["message_ids"][0]
         rec: dict[str, Any] = {
             "id": item["id"],
@@ -47,6 +64,7 @@ def build_library(db: dict[str, Any], tax: Taxonomy, active_channel_ids: set[int
             "col": True if cls.get("is_collection") else None,
             "cap": caption or None,
             "th": item.get("thumb"),
+            "du": duplicates.get(item["id"]),
         }
         rec.update({k: v for k, v in optional.items() if v is not None})
         out_items.append(rec)

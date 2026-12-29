@@ -32,7 +32,7 @@ permissions:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 75
     concurrency:
       group: sync
       cancel-in-progress: false
@@ -68,6 +68,31 @@ jobs:
         if: env.HAS_SECRETS == 'true'
         run: pip install -q -r app/requirements.txt
 
+      # Picture fingerprints (duplicates, similar models, photo search) can always be recomputed,
+      # so they live in the Actions cache instead of growing the data branch.
+      - name: Restore picture fingerprints
+        if: env.HAS_SECRETS == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: visual
+          key: visual-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: visual-v1-
+
+      # DINOv2-small by Meta (Apache 2.0), 4-bit ONNX build, pinned by revision and checksum.
+      - name: Get vision model
+        if: env.HAS_SECRETS == 'true'
+        continue-on-error: true
+        env:
+          URL: https://huggingface.co/Xenova/dinov2-small/resolve/c2bb04a51fab207c420665f1946016107bffc701/onnx/model_q4.onnx
+          SHA256: 6335b48edfabc5b44d2bf5c0575dcbd203869e5844e451c6107d1ac1343477a2
+        run: |
+          mkdir -p visual
+          if ! echo "$SHA256  visual/model.onnx" | sha256sum -c --status 2>/dev/null; then
+            curl -fsSL --retry 5 --retry-delay 10 -o visual/model.tmp "$URL"
+            echo "$SHA256  visual/model.tmp" | sha256sum -c
+            mv visual/model.tmp visual/model.onnx
+          fi
+
       - name: Run pipeline
         id: pipeline
         if: env.HAS_SECRETS == 'true'
@@ -86,7 +111,17 @@ jobs:
           CLASSIFIER_MODEL: ${{ vars.CLASSIFIER_MODEL }}
           MAX_CLASSIFICATIONS_PER_RUN: ${{ vars.MAX_CLASSIFICATIONS_PER_RUN }}
           TIME_BUDGET_SECONDS: '1200'
+          VISUAL_DIR: ${{ github.workspace }}/visual
+          # Runs started by hand or by a change take longer steps through a backlog.
+          VISUAL_BUDGET_SECONDS: ${{ github.event_name == 'schedule' && '600' || '1500' }}
         run: python -m pipeline.main "$MODE" --data-dir ../data
+
+      - name: Save picture fingerprints
+        if: env.HAS_SECRETS == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: visual  # must match the restore step exactly
+          key: visual-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Commit data
         if: steps.pipeline.outputs.changed == 'true'
@@ -134,6 +169,8 @@ jobs:
             cp data/library.enc site/
             if [ -f data/owner.enc ]; then cp data/owner.enc site/; fi
             if [ -d data/thumbs ]; then cp -r data/thumbs site/; fi
+            if [ -d visual-site ]; then cp -r visual-site site/visual; fi
+            if [ -d site/visual ] && [ -f visual/model.onnx ]; then cp visual/model.onnx site/visual/model.onnx; fi
           fi
           touch site/.nojekyll
 

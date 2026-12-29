@@ -15,6 +15,7 @@ export function createSpotlight(getCtx: () => AppCtx): { open: (q?: string) => v
   const results = el('div', { class: 'spot-res', id: 'spot-res', role: 'listbox' });
   const panel = el('div', { class: 'spot glass', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Search' },
     el('div', { class: 'spot-in' }, icon('search', 22), input,
+      el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Search with a photo', title: 'Search with a photo', onclick: () => void getCtx().searchPhoto() }, icon('image', 21)),
       el('button', { class: 'icon-btn spot-close', type: 'button', 'aria-label': 'Close search', onclick: () => close() }, icon('close', 18))),
     results);
   const wrap = el('div', { class: 'spot-wrap', hidden: true }, panel);

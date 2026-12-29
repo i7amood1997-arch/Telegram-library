@@ -2,6 +2,7 @@ import type { CardContext } from './cards';
 import type { Indexed } from './data';
 import type { SearchIndex } from './search';
 import type { Item } from './types';
+import type { Vision } from './vision';
 
 export interface AppCtx extends CardContext {
   idx: Indexed;
@@ -13,6 +14,11 @@ export interface AppCtx extends CardContext {
   toast: (message: string) => void;
   openSearch: (q?: string) => void;
   pickCollections: (item: Item) => void;
+  vision: Vision;
+  /** Open photo search with this picture (or its start page without one). */
+  searchPhoto: (file?: File) => Promise<void>;
+  /** "Ctrl V" or "⌘V". */
+  pasteKey: string;
   updatedAt: number;
 }
 

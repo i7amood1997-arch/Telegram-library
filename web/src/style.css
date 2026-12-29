@@ -562,3 +562,49 @@ dialog.closing::backdrop { animation: fadeOut .22s var(--ease) forwards; }
   .grabber { visibility: hidden; height: 14px; padding: 0; }
   .d-top { padding-top: 22px; }
 }
+
+/* Photo search ------------------------------------------------------------------------------------------ */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.drop { width: 100%; margin-top: 28px; padding: 64px 24px; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; border-radius: 28px; border: 1.5px dashed var(--chip-2); background: var(--chip); color: var(--ink-2); transition: background .2s, transform .2s var(--ease); }
+.drop b { font: 600 22px/1.3 var(--display); letter-spacing: -0.03em; color: var(--ink); }
+.drop small { margin-top: 10px; font-size: 13px; }
+.drop kbd { font: 600 12px/1 var(--text); padding: 3px 7px; border-radius: 6px; background: var(--raised); color: var(--ink-2); }
+.drop-ic { width: 68px; height: 68px; margin-bottom: 8px; border-radius: 20px; display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); }
+.drop:active { transform: scale(.99); }
+@media (hover: hover) { .drop:hover { background: var(--chip-2); } }
+@media (hover: none) { .only-hover { display: none; } }
+.shot-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 28px; align-items: center; margin-top: 24px; }
+.shot { position: relative; width: min(480px, 100%, calc(380px * var(--ratio))); min-width: 0; border-radius: 20px; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; cursor: crosshair; background: var(--chip); }
+.shot-row .shot { width: min(480px, 46vw, calc(380px * var(--ratio))); }
+.shot-img { display: block; width: 100%; height: 100%; }
+.crop { position: absolute; border-radius: 12px; box-shadow: 0 0 0 2000px rgb(0 0 0 / .5), inset 0 0 0 2px #fff; cursor: move; }
+.crop:focus-visible { outline: none; box-shadow: 0 0 0 2000px rgb(0 0 0 / .5), inset 0 0 0 3px var(--accent); }
+.crop-h { position: absolute; width: 40px; height: 40px; }
+.crop-h::after { content: ""; position: absolute; inset: 13px; border-radius: 50%; background: #fff; box-shadow: 0 1px 5px rgb(0 0 0 / .45); }
+.crop-h.nw { left: -14px; top: -14px; cursor: nwse-resize; } .crop-h.se { right: -14px; bottom: -14px; cursor: nwse-resize; }
+.crop-h.ne { right: -14px; top: -14px; cursor: nesw-resize; } .crop-h.sw { left: -14px; bottom: -14px; cursor: nesw-resize; }
+.shot-side { display: flex; flex-direction: column; gap: 16px; align-items: flex-start; }
+.shot-tip { font-size: 17px; line-height: 1.5; color: var(--ink-2); max-width: 34ch; }
+.shot-tip b { color: var(--ink); }
+.shot-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.shot-status { display: flex; align-items: center; gap: 12px; }
+.shot-status:has(> :not([hidden])) { padding-top: 18px; }
+.grid { transition: opacity .2s var(--ease); }
+.grid.stale { opacity: .45; }
+.drop-hint { position: fixed; inset: 0; z-index: 140; display: grid; place-items: center; background: rgb(0 0 0 / .45); color: #fff; opacity: 0; pointer-events: none; transition: opacity .18s var(--ease); }
+.drop-hint.on { opacity: 1; }
+.drop-hint > div { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 40px 56px; border-radius: 28px; border: 2px dashed rgb(255 255 255 / .7); font: 600 20px/1.3 var(--display); }
+.also { display: flex; flex-direction: column; gap: 8px; }
+.also h3 { font-size: 14px; font-weight: 600; color: var(--ink-2); padding-left: 2px; }
+.also .row { align-items: center; gap: 16px; }
+.also .row > span:first-child { min-width: 0; text-align: left; }
+.also .row b { display: block; font-weight: 500; color: var(--accent); }
+.also .row small { display: block; margin-top: 2px; font-size: 13px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.also .row > span:last-child { color: var(--ink-3); font-weight: 400; font-size: 13.5px; white-space: nowrap; }
+@media (max-width: 720px) {
+  .shot-row { grid-template-columns: minmax(0, 1fr); gap: 18px; justify-items: center; }
+  .shot-row .shot { width: min(100%, calc(34dvh * var(--ratio))); }
+  .shot-side { width: 100%; }
+  .shot-tip { max-width: none; font-size: 16px; }
+  .drop { padding: 48px 20px; }
+}

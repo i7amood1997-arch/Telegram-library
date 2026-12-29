@@ -128,7 +128,8 @@ export function createDetail(ctx: () => AppCtx, lightbox: (src: string, alt: str
   const { d, show, close } = animatedDialog('sheet', 'Model details');
   let onClose: (() => void) | null = null;
   let unsub: (() => void) | null = null;
-  d.addEventListener('close', () => { unsub?.(); unsub = null; onClose?.(); });
+  let opened = 0;
+  d.addEventListener('close', () => { opened++; unsub?.(); unsub = null; onClose?.(); });
 
   // Swipe down from the top of the sheet to dismiss it on touch screens. The gesture is decided
   // on the first movement, so sideways swipes scroll the similar models instead.
@@ -201,7 +202,8 @@ export function createDetail(ctx: () => AppCtx, lightbox: (src: string, alt: str
     syncCols();
     unsub?.();
     unsub = c.saved.subscribe(syncCols);
-    const similar = similarItems(c.idx, item, 12);
+    const lead = (item.du && c.idx.byId.get(item.du)) || item;
+    const others = [lead, ...(c.idx.reposts.get(lead.id) ?? [])].filter((x) => x.id !== item.id);
     const simCtx = { ...c, open: (it: Item) => { onClose = null; open(it, closed); history.replaceState(history.state, '', `${location.pathname}${location.search}#/m/${encodeURIComponent(it.id)}`); } };
 
     const facts = [
@@ -211,6 +213,18 @@ export function createDetail(ctx: () => AppCtx, lightbox: (src: string, alt: str
       item.f.length > 1 ? `${item.f.length} parts` : null,
       item.col ? 'Pack' : null,
     ].filter(Boolean) as string[];
+
+    // Models that look alike; by category and tags until this model has been fingerprinted.
+    const similarSec = el('section', { class: 'd-similar' });
+    const mine = ++opened;
+    void c.vision.similar(item).then((looks) => {
+      if (mine !== opened) return;
+      const list = looks.length ? looks : similarItems(c.idx, lead, 12);
+      if (!list.length) { similarSec.remove(); return; }
+      similarSec.replaceChildren(
+        el('div', { class: 'sec-head' }, el('h2', {}, looks.length ? 'Looks like this' : 'You might also like'), link(`More ${item.c}`, browseHref({ g: item.g, cat: item.c }))),
+        fadeShelf(el('div', { class: 'shelf', role: 'list' }, list.map((it) => card(it, simCtx)))));
+    });
 
     d.replaceChildren(...([
       el('div', { class: 'grabber', 'aria-hidden': 'true' }, el('i')),
@@ -242,10 +256,13 @@ export function createDetail(ctx: () => AppCtx, lightbox: (src: string, alt: str
         el('div', { class: 'd-files' },
           el('div', { class: 'group-list files' }, item.f.map(([name, size]) =>
             el('div', { class: 'row' }, el('span', {}, icon('file', 15), el('span', { class: 'fname' }, name)), el('span', {}, formatSize(size))))),
+          others.length ? el('div', { class: 'also' },
+            el('h3', {}, others.length === 1 ? 'Also posted in' : `Also posted ${others.length} more times`),
+            el('div', { class: 'group-list' }, others.map((o) => el('a', { class: 'row', href: o.l, target: '_blank', rel: 'noopener noreferrer' },
+              el('span', {}, el('b', {}, c.idx.channelName.get(String(o.ch)) ?? 'Telegram'), el('small', {}, o.f[0]?.[0] ?? '')),
+              el('span', {}, `${formatDate(o.d)} · ${formatSize(o.sz)}`))))) : null,
           item.cap ? el('details', { class: 'caption' }, el('summary', {}, icon('chevron-right', 14), 'Original post text'), el('p', { dir: 'auto' }, item.cap)) : null)),
-      similar.length ? el('section', { class: 'd-similar' },
-        el('div', { class: 'sec-head' }, el('h2', {}, 'You might also like'), link('See all', browseHref({ g: item.g, cat: item.c }))),
-        fadeShelf(el('div', { class: 'shelf', role: 'list' }, similar.map((it) => card(it, simCtx))))) : null,
+      similarSec,
     ].filter(Boolean) as Node[]));
     show();
     d.scrollTop = 0;

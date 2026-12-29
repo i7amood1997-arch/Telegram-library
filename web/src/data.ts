@@ -35,7 +35,10 @@ export interface CategoryInfo {
 
 export interface Indexed {
   lib: Library;
-  items: Item[]; // newest first
+  items: Item[]; // newest first, every model once (reposts are in `reposts`)
+  reposts: Map<string, Item[]>; // model id -> its other posts, oldest first
+  rows: Item[]; // the library exactly as published; picture-matching files refer to these rows
+  rowOf: Map<string, number>;
   byId: Map<string, Item>;
   channelName: Map<string, string>;
   groups: string[];
@@ -62,8 +65,18 @@ function normalize(it: Item): void {
 
 export function indexLibrary(lib: Library): Indexed {
   for (const it of lib.items) normalize(it);
-  const items = lib.items.sort((a, b) => b.d - a.d);
-  const byId = new Map(items.map((i) => [i.id, i]));
+  const rows = lib.items;
+  const rowOf = new Map(rows.map((i, n) => [i.id, n]));
+  const byId = new Map(rows.map((i) => [i.id, i]));
+  const reposts = new Map<string, Item[]>();
+  const items: Item[] = [];
+  for (const it of rows) {
+    if (!it.du || !byId.has(it.du)) { items.push(it); continue; }
+    const list = reposts.get(it.du);
+    if (list) list.push(it); else reposts.set(it.du, [it]);
+  }
+  items.sort((a, b) => b.d - a.d);
+  for (const list of reposts.values()) list.sort((a, b) => a.d - b.d);
   const channelName = new Map(lib.channels.map((c) => [String(c.id), c.title || `Channel ${c.id}`]));
   const categories = new Map<string, CategoryInfo>();
   const styleCounts = new Map<string, number>();
@@ -93,7 +106,7 @@ export function indexLibrary(lib: Library): Indexed {
     categoriesByGroup.set(g, list);
   }
   const tagCounts = [...tags.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4000);
-  return { lib, items, byId, channelName, groups, categories, categoriesByGroup, styleCounts, tagCounts, orders: new Map() };
+  return { lib, items, reposts, rows, rowOf, byId, channelName, groups, categories, categoriesByGroup, styleCounts, tagCounts, orders: new Map() };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -142,6 +155,12 @@ export function facetValue(item: Item, key: FacetKey): string {
   }
 }
 
+/** Every channel that has the model, counting reposts. */
+export function channelsOf(idx: Indexed, item: Item): string[] {
+  const more = idx.reposts.get(item.id);
+  return more ? [...new Set([item, ...more].map((i) => String(i.ch)))] : [String(item.ch)];
+}
+
 type CountKey = FacetKey | 'group';
 
 export interface Analysis {
@@ -154,28 +173,34 @@ export interface Analysis {
  * Filters and counts everything in a single pass (this runs on every tap, over the whole
  * library). A model that fails exactly one filter still counts towards that filter's values.
  */
-export function analyze(base: Item[], f: Filters): Analysis {
+export function analyze(idx: Indexed, base: Item[], f: Filters): Analysis {
   const since = f.added ? Date.now() / 1000 - ADDED.find((a) => a.value === f.added)!.seconds : 0;
   const active = FACETS.filter((d) => f.facets[d.key].size).map((d) => d.key);
   const keys = FACETS.map((d) => d.key);
   const counts = { group: new Map() } as Analysis['counts'];
   for (const k of keys) counts[k] = new Map();
   const bump = (k: CountKey, v: string) => counts[k].set(v, (counts[k].get(v) ?? 0) + 1);
+  const tally = (it: Item, k: FacetKey) => {
+    if (k === 'channel' && idx.reposts.has(it.id)) for (const c of channelsOf(idx, it)) bump(k, c);
+    else bump(k, facetValue(it, k));
+  };
+  const fits = (it: Item, k: FacetKey) => f.facets[k].has(facetValue(it, k))
+    || (k === 'channel' && idx.reposts.has(it.id) && channelsOf(idx, it).some((c) => f.facets.channel.has(c)));
   const results: Item[] = [];
   for (const it of base) {
     if (it.d < since || (f.thumb && !it.th)) continue;
     let failed: CountKey | null = f.group && it.g !== f.group ? 'group' : null;
     let fails = failed ? 1 : 0;
     for (const k of active) {
-      if (f.facets[k].has(facetValue(it, k))) continue;
+      if (fits(it, k)) continue;
       failed = k;
       if (++fails > 1) break;
     }
     if (fails > 1) continue;
-    if (failed) { bump(failed, failed === 'group' ? it.g : facetValue(it, failed)); continue; }
+    if (failed) { if (failed === 'group') bump('group', it.g); else tally(it, failed); continue; }
     results.push(it);
     bump('group', it.g);
-    for (const k of keys) bump(k, facetValue(it, k));
+    for (const k of keys) tally(it, k);
   }
   return { results, counts };
 }
